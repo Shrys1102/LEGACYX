@@ -1,0 +1,162 @@
+# Production-oriented Docker Compose stack for LEGACYX
+#
+# Usage:
+#   docker compose -f docker-compose.prod.yml build
+#   docker compose -f docker-compose.prod.yml up -d
+#
+# Security & Topology Notes:
+# - PostgreSQL is attached strictly to internal backend_net (zero host ports exposed).
+# - Backend listens only on internal networks behind Nginx reverse proxy (zero direct host port exposed).
+# - No Docker socket (/var/run/docker.sock) is mounted into web/backend containers.
+# - Isolated COBOL/Java execution containers are defined separately in docker-compose.verification.yml (--network=none).
+
+networks:
+  frontend_net:
+    driver: bridge
+  backend_net:
+    driver: bridge
+    internal: true
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: legacyx-postgres-prod
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in environment or .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in environment or .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD to a strong secret in environment or .env}
+    volumes:
+      - legacyx_pgdata:/var/lib/postgresql/data
+    networks:
+      - backend_net
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  db-migrate:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    container_name: legacyx-db-migrate
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
+      AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:?Set AUTH_SECRET_KEY to a random >=32 char secret in environment or .env}
+      ALLOW_DEV_BOOTSTRAP: "false"
+    networks:
+      - backend_net
+    entrypoint: ["python", "-m", "app.db.migration_check", "--wait-timeout", "45", "--upgrade"]
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    container_name: legacyx-backend-prod
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
+    environment:
+      APP_ENV: production
+      APP_HOST: 0.0.0.0
+      APP_PORT: 8000
+      UVICORN_WORKERS: ${UVICORN_WORKERS:-2}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
+      AUTH_ENABLED: "true"
+      AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:?Set AUTH_SECRET_KEY to a random >=32 char secret in environment or .env}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-30}
+      REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+      ALLOW_SELF_REPAIR_APPROVAL: "false"
+      ALLOW_DEV_BOOTSTRAP: "false"
+      UPLOAD_STORAGE_DIR: /app/uploads
+      GENERATED_STORAGE_DIR: /app/generated
+      MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-50}
+      MAX_ARCHIVE_FILES: ${MAX_ARCHIVE_FILES:-500}
+      STORAGE_MIN_FREE_MB: ${STORAGE_MIN_FREE_MB:-100}
+      ARTIFACT_RETENTION_DAYS: ${ARTIFACT_RETENTION_DAYS:-0}
+      REPAIR_VERSION_RETENTION_COUNT: ${REPAIR_VERSION_RETENTION_COUNT:-0}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-0}
+      LLM_PROVIDER: ${LLM_PROVIDER:-none}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      DOCKER_COBOL_IMAGE: ${DOCKER_COBOL_IMAGE:-legacyx-cobol-runner:latest}
+      DOCKER_JAVA_IMAGE: ${DOCKER_JAVA_IMAGE:-legacyx-java-runner:latest}
+      SANDBOX_TIMEOUT_SECONDS: ${SANDBOX_TIMEOUT_SECONDS:-15}
+      EXECUTION_MEMORY_LIMIT: ${EXECUTION_MEMORY_LIMIT:-512m}
+      EXECUTION_CPUS: ${EXECUTION_CPUS:-1}
+      EXECUTION_PIDS_LIMIT: ${EXECUTION_PIDS_LIMIT:-64}
+      DB_WAIT_ON_START: "true"
+      AUTO_MIGRATE_ON_START: "false"
+    volumes:
+      - ./uploads:/app/uploads
+      - ./generated:/app/generated
+    networks:
+      - frontend_net
+      - backend_net
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 25s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+      args:
+        VITE_API_BASE_URL: ""
+    container_name: legacyx-frontend-prod
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-8080}:8080"
+    networks:
+      - frontend_net
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/nginx-health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  legacyx_pgdata:

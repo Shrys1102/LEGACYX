@@ -1,0 +1,44 @@
+# Reproducible Verification Sandbox Images for LEGACYX M4 & M5
+# Usage:
+#   docker compose -f docker-compose.verification.yml build
+#
+# Note: These images are invoked directly by backend CompilationService,
+# CobolExecutionAdapter, and JavaExecutionAdapter with strict isolation flags:
+#   --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=64
+
+services:
+  cobol-runner:
+    build:
+      context: .
+      dockerfile: docker/cobol-runner.Dockerfile
+    image: legacyx-cobol-runner:latest
+    command: ["cobc", "--version"]
+    read_only: true
+    network_mode: none
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 512m
+    cpus: 1.0
+    tmpfs:
+      - /work/target:rw,nosuid,nodev,size=128m
+
+  java-runner:
+    build:
+      context: .
+      dockerfile: docker/java-runner.Dockerfile
+    image: legacyx-java-runner:latest
+    command: ["mvn", "-B", "-o", "-Dmaven.repo.local=/opt/m2-repo", "--version"]
+    read_only: true
+    network_mode: none
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 1.0
+    tmpfs:
+      - /work/target:rw,nosuid,nodev,size=128m

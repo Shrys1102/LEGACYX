@@ -1,0 +1,29 @@
+# Version control & local secrets
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+
+# Python caches & virtualenvs
+**/.venv
+**/venv
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/*.pyc
+
+# Node caches & local dist
+frontend/node_modules
+frontend/dist
+frontend/.vite
+
+# Runtime mutable storage
+uploads/*
+!uploads/.gitkeep
+generated/*
+!generated/.gitkeep
+backups/
+logs/
+tmp/

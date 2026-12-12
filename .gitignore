@@ -1,0 +1,50 @@
+# Environment & Secrets (NEVER commit real secrets)
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+
+# Untrusted Uploads & Generated Artifacts
+generated/*
+!generated/.gitkeep
+uploads/*
+!uploads/.gitkeep
+tmp/
+
+# Logs & OS
+*.log
+logs/
+backups/
+.playwright-mcp/
+playwright-report/
+test-results/
+.DS_Store
+Thumbs.db
+
+# Local DBs, dumps & private certificates
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.pem
+*.key
+*.p12
+*.pfx

@@ -1,0 +1,84 @@
+# Development Docker Compose stack for LEGACYX
+# For production packaging, use docker-compose.prod.yml
+# For isolated COBOL & Java sandbox verification runners, use docker-compose.verification.yml
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: legacyx-postgres-dev
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-legacyx}
+      POSTGRES_USER: ${POSTGRES_USER:-legacyx}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-legacyx_dev_password}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - legacyx_pgdata_dev:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-legacyx} -d ${POSTGRES_DB:-legacyx}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  db-migrate:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    container_name: legacyx-migrate-dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: development
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-legacyx}:${POSTGRES_PASSWORD:-legacyx_dev_password}@postgres:5432/${POSTGRES_DB:-legacyx}
+    entrypoint: ["python", "-m", "app.db.migration_check", "--wait-timeout", "30", "--upgrade"]
+    restart: "no"
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    container_name: legacyx-backend-dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      UVICORN_WORKERS: 1
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-legacyx}:${POSTGRES_PASSWORD:-legacyx_dev_password}@postgres:5432/${POSTGRES_DB:-legacyx}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      LLM_PROVIDER: ${LLM_PROVIDER:-none}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      UPLOAD_STORAGE_DIR: /app/uploads
+      GENERATED_STORAGE_DIR: /app/generated
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./uploads:/app/uploads
+      - ./generated:/app/generated
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/live', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.dev.Dockerfile
+    container_name: legacyx-frontend-dev
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      VITE_API_BASE_URL: http://localhost:8000
+    ports:
+      - "127.0.0.1:5173:5173"
+
+volumes:
+  legacyx_pgdata_dev:

@@ -1,0 +1,188 @@
+name: LEGACYX CI/CD Verification & Packaging
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  APP_VERSION: "0.1.0-${{ github.run_number }}"
+  GIT_SHA: "${{ github.sha }}"
+
+jobs:
+  backend-checks:
+    name: Backend Lint, Unit & Mocked Integration Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          pip check
+
+      - name: Backend syntax & lint checks
+        working-directory: backend
+        run: |
+          python -m compileall -q app tests
+
+      - name: Run Backend Unit Tests (M1-M7)
+        working-directory: backend
+        run: |
+          pytest -v tests/unit
+
+      - name: Run Backend API & Mocked Adapter Integration Tests
+        working-directory: backend
+        run: |
+          pytest -v tests/integration --ignore=tests/integration/test_verification_real_tooling.py
+
+  frontend-checks:
+    name: Frontend Typecheck, Tests & Production Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: TypeScript type checking
+        working-directory: frontend
+        run: npm run typecheck
+
+      - name: Run Vitest suite
+        working-directory: frontend
+        run: npm test
+
+      - name: Build production SPA bundle
+        working-directory: frontend
+        env:
+          VITE_API_BASE_URL: ""
+        run: npm run build
+
+  docker-packaging-and-security:
+    name: Docker Builds, Compose Validation & Security Checks
+    runs-on: ubuntu-latest
+    needs: [backend-checks, frontend-checks]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Compose configurations (dev, prod, verification)
+        env:
+          POSTGRES_DB: legacyx
+          POSTGRES_USER: legacyx
+          POSTGRES_PASSWORD: ci-validation-strong-secret
+          CORS_ORIGINS: http://localhost:8080
+        run: |
+          docker compose -f docker-compose.yml config --quiet
+          docker compose -f docker-compose.prod.yml config --quiet
+          docker compose -f docker-compose.verification.yml config --quiet
+
+      - name: Security static checks on Dockerfiles and Compose
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import sys
+
+          errors = []
+          for df in ["docker/backend.Dockerfile", "docker/frontend.Dockerfile", "docker/cobol-runner.Dockerfile", "docker/java-runner.Dockerfile"]:
+              txt = Path(df).read_text(encoding="utf-8")
+              if "\nUSER " not in txt:
+                  errors.append(f"{df} missing non-root USER directive")
+
+          prod_txt = Path("docker-compose.prod.yml").read_text(encoding="utf-8")
+          if "5432:5432" in prod_txt:
+              errors.append("docker-compose.prod.yml must not expose PostgreSQL port 5432")
+          if "docker.sock" in prod_txt:
+              errors.append("docker-compose.prod.yml must not mount docker.sock")
+          if "8000:8000" in prod_txt:
+              errors.append("docker-compose.prod.yml must not expose backend port 8000 directly")
+
+          if errors:
+              print("SECURITY CHECK FAILED:\n" + "\n".join(errors), file=sys.stderr)
+              sys.exit(1)
+          print("All container security assertions passed.")
+          PY
+
+      - name: Build Production & Verification Images (no external registry push)
+        run: |
+          docker build -f docker/backend.Dockerfile -t legacyx-backend:${{ github.sha }} -t legacyx-backend:latest .
+          docker build -f docker/frontend.Dockerfile -t legacyx-frontend:${{ github.sha }} -t legacyx-frontend:latest .
+          docker build -f docker/cobol-runner.Dockerfile -t legacyx-cobol-runner:${{ github.sha }} -t legacyx-cobol-runner:latest .
+          docker build -f docker/java-runner.Dockerfile -t legacyx-java-runner:${{ github.sha }} -t legacyx-java-runner:latest .
+
+  real-docker-verification:
+    name: Real GnuCOBOL + Java 21 Container Integration
+    runs-on: ubuntu-latest
+    needs: [docker-packaging-and-security]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install backend test dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Build COBOL & Java isolated runner images
+        run: |
+          docker build -f docker/cobol-runner.Dockerfile -t legacyx-cobol-runner:latest .
+          docker build -f docker/java-runner.Dockerfile -t legacyx-java-runner:latest .
+
+      - name: Verify sandbox availability before executing real container tests
+        id: sandbox
+        working-directory: backend
+        run: |
+          python - <<'PY'
+          import os
+          from app.equivalence.preflight import EnvironmentPreflightService
+          rep = EnvironmentPreflightService().probe()
+          print(f"sandbox_ready={rep.sandbox_ready} daemon={rep.docker_daemon_running}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"ready={'true' if rep.sandbox_ready else 'false'}\n")
+          PY
+
+      - name: Run Real M5+M6 Container Integration Test
+        if: steps.sandbox.outputs.ready == 'true'
+        working-directory: backend
+        run: |
+          pytest -v -s tests/integration/test_verification_real_tooling.py
+
+      - name: Report Unavailable Sandbox Explicitly (never mark skipped as passed)
+        if: steps.sandbox.outputs.ready != 'true'
+        run: |
+          echo "REAL_DOCKER_VERIFICATION=UNAVAILABLE_NOT_RUN" >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::Isolated COBOL/Java Docker runners were unavailable; real M5/M6 verification could not run."
+          exit 1

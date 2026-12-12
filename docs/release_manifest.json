@@ -1,0 +1,27 @@
+﻿{
+    "service":  "LEGACYX",
+    "milestone":  "M8",
+    "app_version":  "0.1.0",
+    "generated_at_utc":  "2026-12-03T14:09:24Z",
+    "git_commit":  "unavailable",
+    "alembic_head":  "0007_m8_audit_auth_traceability",
+    "docker_daemon_running":  true,
+    "compose_prod_valid":  true,
+    "images":  {
+                   "cobol_runner":  {
+                                        "present":  true,
+                                        "id":  "sha256:f067d67527b3d3de5f85098c6b5b65591863a0a33b0e0e4ea6f3c04fa7945f00"
+                                    },
+                   "java_runner":  {
+                                       "present":  true,
+                                       "id":  "sha256:cde818b9b1c6adc7ca854fc19d6b8a24248f92b0238e5e58bd7c538103c4de7e"
+                                   }
+               },
+    "security_posture":  {
+                             "auth_enforced_in_prod_compose":  true,
+                             "self_repair_approval_disabled_in_prod":  true,
+                             "dev_bootstrap_disabled_in_prod":  true,
+                             "docker_sock_mounted_into_backend":  false,
+                             "tls_proxy_template_present":  true
+                         }
+}
